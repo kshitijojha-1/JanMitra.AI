@@ -1,14 +1,51 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   Camera, Mic, MapPin, Search, LogIn, LayoutDashboard, AlertTriangle,
   CheckCircle2, Clock, FileText, Building2, TrendingUp, Users, ChevronRight,
   Upload, Square, Globe, ArrowRight, ArrowLeft, Shield, Droplets, Zap,
-  Trash2, Construction, Filter, MoreHorizontal, BarChart3, Settings,
+  Trash2, Filter, MoreHorizontal, BarChart3, Settings,Construction,
   LogOut, Eye, ChevronDown, Sparkles, Bell, Copy, Check, Sun, Moon,
   Smartphone, UserRound, KeyRound
 } from "lucide-react";
 
+import {
+  MapContainer,
+  TileLayer,
+  Marker,
+  Popup,
+  useMap,
+} from "react-leaflet";
+
+import L from "leaflet";
+delete L.Icon.Default.prototype._getIconUrl;
+
+L.Icon.Default.mergeOptions({
+  iconRetinaUrl:
+    "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png",
+  iconUrl:
+    "https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png",
+  shadowUrl:
+    "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
+});
+
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+
+function apiError(data, fallback) {
+  const detail = data?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((item) => item?.msg || String(item)).join(" ");
+  }
+  return fallback;
+}
+
+function RecenterMap({ lat, lng }) {
+  const map = useMap();
+  useEffect(() => {
+    map.setView([lat, lng], 16);
+  }, [lat, lng, map]);
+  return null;
+}
 
 /* ---------------------------------------------------------------------
    DESIGN TOKENS
@@ -158,9 +195,6 @@ const FONTS = `
 /* ---------------------------------------------------------------------
    MOCK DATA
 --------------------------------------------------------------------- */
-/* Fixed categorical accent colors — deliberately not theme-linked, like
-   most dashboard category colors, so chart segments stay identifiable
-   whichever theme is active. */
 const DEPTS = [
   { name: "Public Works", icon: Construction, color: "#3E74B0", pct: 34 },
   { name: "Sanitation", icon: Trash2, color: "#4F9E78", pct: 26 },
@@ -400,7 +434,7 @@ function CitizenNav({ setPage, lang, setLang, theme, toggleTheme }) {
 function Landing({ setPage, lang, setLang, theme, toggleTheme }) {
   const stepsEN = [
     { n: "01", title: "File your complaint", d: "Snap a photo, record a voice note, or type it out — in Hindi or English." },
-    { n: "02", title: "AI reads and routes it", d: "Groq-powered Llama 3 identifies the issue, the right department, and how urgent it is." },
+    { n: "02", title: "AI reads and routes it", d: "JanMitra classifies the issue, picks the right department, and flags how urgent it is." },
     { n: "03", title: "An officer takes it up", d: "Your complaint lands directly on the right desk — no manual forwarding, no lost paperwork." },
     { n: "04", title: "You track it to resolution", d: "Follow progress with your complaint ID until the issue is marked resolved." },
   ];
@@ -515,125 +549,635 @@ function Landing({ setPage, lang, setLang, theme, toggleTheme }) {
 /* ---------------------------------------------------------------------
    2. REPORT COMPLAINT
 --------------------------------------------------------------------- */
-function Report({ setPage, lang, setLang, theme, toggleTheme, onSubmitted }) {
+function Report({
+  setPage,
+  lang,
+  setLang,
+  theme,
+  toggleTheme,
+  onSubmitted,
+}) {
+  const [image, setImage] = useState(null);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const mediaRecorderRef = useRef(null);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceTranscript, setVoiceTranscript] = useState("");
+
+  const [imageAnalysis, setImageAnalysis] = useState("");
+  const [imageLoading, setImageLoading] = useState(false);
+
   const [mode, setMode] = useState("photo");
   const [text, setText] = useState("");
+
   const [located, setLocated] = useState(false);
+  const [location, setLocation] = useState(null);
+  const [locationLoading, setLocationLoading] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  
+  const getCurrentLocation = () => {
+    setError("");
+
+    if (!navigator.geolocation) {
+      setError(
+        lang === "HI"
+          ? "आपके ब्राउज़र में लोकेशन सुविधा उपलब्ध नहीं है।"
+          : "Geolocation is not supported by your browser."
+      );
+      return;
+    }
+
+    setLocationLoading(true);
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const { latitude, longitude } = position.coords;
+
+        setLocation({
+          latitude,
+          longitude,
+        });
+
+        setLocated(true);
+        setLocationLoading(false);
+      },
+      (err) => {
+        console.error("LOCATION ERROR:", err);
+
+        setLocationLoading(false);
+
+        let message = "Could not get your location.";
+
+        if (err.code === 1) {
+          message = "Location permission was denied. Please allow location access.";
+        } else if (err.code === 2) {
+          message = "Your location could not be determined.";
+        } else if (err.code === 3) {
+          message = "Location request timed out. Please try again.";
+        }
+
+        setError(
+          lang === "HI"
+            ? "लोकेशन प्राप्त नहीं हो सकी। कृपया अनुमति दें और फिर प्रयास करें।"
+            : message
+        );
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0,
+      }
+    );
+  };
+
   const submitComplaint = async () => {
-    if (text.trim().length < 5) { setMode("text"); setError("Please describe the issue (at least 5 characters)."); return; }
-    setSubmitting(true); setError("");
+    setError("");
+
+    if (mode === "text") {
+      if (text.trim().length < 5) {
+        setError(
+          lang === "HI"
+            ? "कृपया समस्या का विवरण दें।"
+            : "Please describe the issue (at least 5 characters)."
+        );
+        return;
+      }
+
+      setSubmitting(true);
+
+      try {
+        const response = await fetch(
+          `${API_URL}/api/complaints`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              text: text.trim(),
+              language: lang === "HI" ? "Hindi" : "English",
+              source: "text",
+              latitude: located ? location?.latitude : null,
+              longitude: located ? location?.longitude : null,
+            }),
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(apiError(data, "Could not create the complaint."));
+        }
+
+        onSubmitted({
+          ...data,
+          source: "text",
+          original_text: text.trim(),
+          location: located
+            ? {
+                latitude: location?.latitude,
+                longitude: location?.longitude,
+              }
+            : null,
+        });
+
+        setPage("result");
+      } catch (err) {
+        console.error("TEXT COMPLAINT ERROR:", err);
+        setError(err.message || "Could not connect to JanMitra.");
+      } finally {
+        setSubmitting(false);
+      }
+
+      return;
+    }
+
+    if (mode === "photo") {
+      if (!image) {
+        setError(
+          lang === "HI"
+            ? "कृपया पहले फ़ोटो अपलोड करें।"
+            : "Please upload an image first."
+        );
+        return;
+      }
+
+      if (!imageAnalysis) {
+        setError(
+          lang === "HI"
+            ? "कृपया AI विश्लेषण पूरा होने तक प्रतीक्षा करें।"
+            : "Please wait for the AI image analysis to finish."
+        );
+        return;
+      }
+
+      setSubmitting(true);
+
+      try {
+        const response = await fetch(
+          `${API_URL}/api/complaints`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              text: imageAnalysis,
+              language: lang === "HI" ? "Hindi" : "English",
+              source: "image",
+              latitude: located ? location?.latitude : null,
+              longitude: located ? location?.longitude : null,
+            }),
+          }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          throw new Error(apiError(data, "Could not create complaint from image."));
+        }
+
+        onSubmitted({
+          ...data,
+          source: "image",
+          original_text: imageAnalysis,
+          location: located
+            ? {
+                latitude: location?.latitude,
+                longitude: location?.longitude,
+              }
+            : null,
+        });
+
+        setPage("result");
+      } catch (err) {
+        console.error("IMAGE COMPLAINT ERROR:", err);
+        setError(err.message || "Could not create complaint from image.");
+      } finally {
+        setSubmitting(false);
+      }
+
+      return;
+    }
+
+    if (mode === "voice") {
+      if (voiceLoading) {
+        return;
+      }
+
+      if (isRecording) {
+        stopVoiceRecording();
+        return;
+      }
+
+      if (voiceTranscript) {
+        setError(
+          lang === "HI"
+            ? "वॉइस शिकायत पहले ही प्रोसेस हो चुकी है।"
+            : "Voice complaint has already been processed."
+        );
+        return;
+      }
+
+      await startVoiceRecording();
+    }
+  };
+
+  const analyzeImageFile = async (file) => {
+    if (!file) return;
+
+    setImage(file);
+    setImageLoading(true);
+    setImageAnalysis("");
+    setError("");
+
     try {
-      const response = await fetch(`${API_URL}/api/complaints`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, language: lang === "HI" ? "Hindi" : "English" }) });
-      if (!response.ok) throw new Error("The service could not process the complaint.");
-      onSubmitted(await response.json()); setPage("result");
-    } catch (requestError) { setError(requestError.message || "Could not connect to JanMitra. Please try again."); }
-    finally { setSubmitting(false); }
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const response = await fetch(
+        `${API_URL}/api/complaints/image`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(apiError(data, "Image analysis failed."));
+      }
+
+      setImageAnalysis(data.analysis || "");
+    } catch (err) {
+      console.error("IMAGE ANALYSIS ERROR:", err);
+      setError(err.message || "Could not analyze the image.");
+      setImage(null);
+    } finally {
+      setImageLoading(false);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    try {
+      setError("");
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Your browser does not support microphone recording.");
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+      let mimeType = "";
+      if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+        mimeType = "audio/webm;codecs=opus";
+      } else if (MediaRecorder.isTypeSupported("audio/webm")) {
+        mimeType = "audio/webm";
+      } else if (MediaRecorder.isTypeSupported("audio/mp4")) {
+        mimeType = "audio/mp4";
+      }
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      const chunks = [];
+
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          chunks.push(event.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const audioBlob = new Blob(chunks, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        await sendVoiceToBackend(audioBlob);
+      };
+
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      setIsRecording(true);
+      setVoiceTranscript("");
+    } catch (err) {
+      console.error("VOICE RECORDING ERROR:", err);
+      setError(err.message || "Could not access microphone. Please allow microphone permission.");
+    }
+  };
+
+  const stopVoiceRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder) return;
+
+    setIsRecording(false);
+    setVoiceLoading(true);
+    if (recorder.state !== "inactive") {
+      recorder.stop();
+    }
+    mediaRecorderRef.current = null;
+  };
+
+  const sendVoiceToBackend = async (audioBlob) => {
+    try {
+      setError("");
+
+      const formData = new FormData();
+      const extension = audioBlob.type.includes("mp4") ? "mp4" : "webm";
+
+      formData.append("file", audioBlob, `janmitra-voice.${extension}`);
+      if (located && location?.latitude != null && location?.longitude != null) {
+        formData.append("latitude", String(location.latitude));
+        formData.append("longitude", String(location.longitude));
+      }
+      const response = await fetch(
+        `${API_URL}/api/complaints/voice`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(apiError(data, "Voice processing failed."));
+      }
+
+      const transcript = data.transcript || data.original_text || "";
+      setVoiceTranscript(transcript);
+
+      onSubmitted({
+        ...data,
+        source: "voice",
+        original_text: transcript,
+        location: located
+          ? {
+              latitude: location?.latitude,
+              longitude: location?.longitude,
+            }
+          : null,
+      });
+
+      setPage("result");
+    } catch (err) {
+      console.error("VOICE ERROR:", err);
+      setError(err.message || "Could not process the voice complaint.");
+    } finally {
+      setVoiceLoading(false);
+    }
   };
 
   return (
-    <div className="fade-in" style={{ background: T.paper, minHeight: "100%" }}>
+    <div className="fade-in" style={{ background: T.paper, minHeight: "100vh" }}>
       <CitizenNav setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />
+
       <div style={{ maxWidth: 680, margin: "0 auto", padding: "48px 24px 80px" }}>
-        <button onClick={() => setPage("landing")} style={{ background: "none", border: "none", color: T.inkSoft, display: "flex", alignItems: "center", gap: 6, fontSize: 13, marginBottom: 18 }}>
-          <ArrowLeft size={14} /> {lang === "HI" ? "वापस" : "Back"}
+        <button
+          type="button"
+          onClick={() => setPage("landing")}
+          style={{ background: "none", border: "none", color: T.inkSoft, display: "flex", alignItems: "center", gap: 6, fontSize: 13, marginBottom: 18, cursor: "pointer" }}
+        >
+          <ArrowLeft size={14} />
+          {lang === "HI" ? "वापस" : "Back"}
         </button>
-        <h1 className="disp" style={{ fontSize: 30, fontWeight: 700, marginBottom: 6 }}>{lang === "HI" ? "नागरिक समस्या दर्ज करें" : "Report a civic issue"}</h1>
-        <p style={{ color: T.inkSoft, marginBottom: 28, fontSize: 14.5 }}>{lang === "HI" ? "जो भी आसान लगे, हमें बताएं क्या गलत है। AI फ़ोटो, वॉइस नोट और सादा टेक्स्ट — तीनों समान रूप से पढ़ लेता है।" : "Tell us what's wrong, however is easiest. AI reads photos, voice notes and plain text equally well."}</p>
+
+        <h1 className="disp" style={{ fontSize: 30, fontWeight: 700, marginBottom: 6 }}>
+          {lang === "HI" ? "नागरिक समस्या दर्ज करें" : "Report a civic issue"}
+        </h1>
+
+        <p style={{ color: T.inkSoft, marginBottom: 28, fontSize: 14.5 }}>
+          {lang === "HI" ? "फ़ोटो, आवाज़ या टेक्स्ट के माध्यम से अपनी समस्या बताएं।" : "Report your issue using a photo, voice, or text."}
+        </p>
 
         <div style={{ background: T.card, border: `1px solid ${T.line}`, borderRadius: 12, padding: 28 }}>
           <div style={{ display: "flex", gap: 22, borderBottom: `1px solid ${T.line}`, marginBottom: 22 }}>
-            {(lang === "HI"
-              ? [["photo", "फ़ोटो", Camera], ["voice", "वॉइस नोट", Mic], ["text", "टाइप करें", FileText]]
-              : [["photo", "Photo", Camera], ["voice", "Voice note", Mic], ["text", "Write it out", FileText]]
+            {(
+              lang === "HI"
+                ? [["photo", "फ़ोटो", Camera], ["voice", "वॉइस", Mic], ["text", "टाइप करें", FileText]]
+                : [["photo", "Photo", Camera], ["voice", "Voice", Mic], ["text", "Text", FileText]]
             ).map(([id, label, Icon]) => (
-              <button key={id} onClick={() => setMode(id)}
+              <button
+                type="button"
+                key={id}
+                onClick={() => { setMode(id); setError(""); }}
                 className={`tab-underline ${mode === id ? "active" : ""}`}
-                style={{ background: "none", border: "none", padding: "0 0 12px", display: "flex", alignItems: "center", gap: 7, fontWeight: 600, fontSize: 14, color: mode === id ? T.ink : T.inkSoft }}>
-                <Icon size={15} /> {label}
+                style={{
+                  background: "none", border: "none", padding: "0 0 12px", display: "flex", alignItems: "center", gap: 7, fontWeight: 600, fontSize: 14,
+                  color: mode === id ? T.ink : T.inkSoft, cursor: "pointer",
+                }}
+              >
+                <Icon size={15} />
+                {label}
               </button>
             ))}
           </div>
 
           {mode === "photo" && (
-            <div style={{ border: `2px dashed ${T.line}`, borderRadius: 10, padding: "40px 20px", textAlign: "center", background: T.paper }}>
-              <Upload size={26} color={T.inkSoft} style={{ marginBottom: 10 }} />
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>{lang === "HI" ? "फ़ोटो यहाँ छोड़ें, या क्लिक करके अपलोड करें" : "Drop a photo, or click to upload"}</div>
-              <div style={{ fontSize: 12.5, color: T.inkSoft }}>{lang === "HI" ? "JPG या PNG, 10MB तक" : "JPG or PNG, up to 10MB"}</div>
-            </div>
+            <label
+              htmlFor="jm-image-upload"
+              style={{ display: "block", border: `2px dashed ${T.line}`, borderRadius: 10, padding: "42px 20px", textAlign: "center", background: T.paper, cursor: "pointer" }}
+            >
+              <input
+                id="jm-image-upload"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) analyzeImageFile(file);
+                }}
+              />
+              <Upload size={28} color={T.inkSoft} />
+              <div style={{ fontWeight: 600, marginTop: 12 }}>
+                {image ? image.name : lang === "HI" ? "फ़ोटो चुनने के लिए यहाँ क्लिक करें" : "Click here to upload a photo"}
+              </div>
+              <div style={{ fontSize: 12.5, color: T.inkSoft, marginTop: 6 }}>JPG, PNG or WebP</div>
+
+              {imageLoading && (
+                <div style={{ marginTop: 18, display: "flex", justifyContent: "center", alignItems: "center", gap: 7, color: T.inkSoft, fontSize: 13 }}>
+                  <Sparkles size={15} />
+                  {lang === "HI" ? "AI फ़ोटो का विश्लेषण कर रहा है..." : "Analyzing image with AI..."}
+                </div>
+              )}
+
+              {imageAnalysis && (
+                <div
+                  onClick={(e) => e.preventDefault()}
+                  style={{ marginTop: 20, textAlign: "left", padding: 16, border: `1px solid ${T.line}`, borderRadius: 8, background: T.card, whiteSpace: "pre-line", fontSize: 13.5, lineHeight: 1.6 }}
+                >
+                  <div style={{ fontWeight: 700, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                    <Sparkles size={15} color={T.green} />
+                    {lang === "HI" ? "AI विश्लेषण" : "AI Analysis"}
+                  </div>
+                  {imageAnalysis}
+                </div>
+              )}
+            </label>
           )}
 
           {mode === "voice" && (
-            <div style={{ border: `1.5px solid ${T.line}`, borderRadius: 10, padding: "34px 20px", textAlign: "center", background: T.paper }}>
-              <button style={{ width: 60, height: 60, borderRadius: "50%", background: T.brick, border: "none", color: "#fff", display: "inline-flex", alignItems: "center", justifyContent: "center", marginBottom: 12 }}>
-                <Square size={18} fill="#fff" />
+            <div style={{ border: `1.5px solid ${T.line}`, borderRadius: 10, padding: "38px 20px", textAlign: "center", background: T.paper }}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) stopVoiceRecording();
+                  else startVoiceRecording();
+                }}
+                disabled={voiceLoading}
+                style={{
+                  width: 70, height: 70, borderRadius: "50%", background: isRecording ? T.navy : T.brick, border: "none", color: "#fff", display: "inline-flex",
+                  alignItems: "center", justifyContent: "center", cursor: voiceLoading ? "not-allowed" : "pointer", opacity: voiceLoading ? 0.6 : 1,
+                }}
+              >
+                {voiceLoading ? <Sparkles size={22} /> : isRecording ? <Square size={20} fill="#fff" /> : <Mic size={22} />}
               </button>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>{lang === "HI" ? "रिकॉर्ड करने के लिए टैप करें" : "Tap to record"}</div>
-              <div style={{ fontSize: 12.5, color: T.inkSoft, marginTop: 3 }}>{lang === "HI" ? "हिंदी या अंग्रेज़ी में बोलें — JanMitra दोनों को समझता है" : "Speak in Hindi or English — JanMitra transcribes both"}</div>
+              <div style={{ fontWeight: 600, marginTop: 14, fontSize: 14 }}>
+                {voiceLoading ? (lang === "HI" ? "वॉइस प्रोसेस हो रही है..." : "Processing voice...")
+                  : isRecording ? (lang === "HI" ? "रोकने के लिए टैप करें" : "Tap to stop recording")
+                  : (lang === "HI" ? "बोलने के लिए टैप करें" : "Tap to start recording")}
+              </div>
+              <div style={{ fontSize: 12.5, color: T.inkSoft, marginTop: 6 }}>
+                {lang === "HI" ? "हिंदी या अंग्रेज़ी में बोलें" : "Speak in Hindi or English"}
+              </div>
+
+              {voiceTranscript && (
+                <div style={{ marginTop: 20, padding: 14, textAlign: "left", background: T.card, border: `1px solid ${T.line}`, borderRadius: 8 }}>
+                  <strong>{lang === "HI" ? "वॉइस ट्रांसक्रिप्ट" : "Voice Transcript"}</strong>
+                  <div style={{ marginTop: 7, fontSize: 13.5, lineHeight: 1.6 }}>{voiceTranscript}</div>
+                </div>
+              )}
             </div>
           )}
 
           {mode === "text" && (
-            <textarea value={text} onChange={(e) => setText(e.target.value)}
-              placeholder={lang === "HI" ? "उदाहरण: सेक्टर 12 में पिछले तीन दिनों से पानी नहीं आ रहा है…" : "Example: There has been no water supply in Sector 12 for the last three days…"}
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={lang === "HI" ? "उदाहरण: पिछले तीन दिनों से पानी नहीं आ रहा है..." : "Example: There has been no water supply in my area for the last three days..."}
               rows={6}
-              style={{ width: "100%", border: `1.5px solid ${T.line}`, borderRadius: 10, padding: 14, fontSize: 14, resize: "vertical", background: T.paper }} />
+              style={{ width: "100%", border: `1.5px solid ${T.line}`, borderRadius: 10, padding: 14, fontSize: 14, resize: "vertical", background: T.paper, color: T.ink, boxSizing: "border-box", fontFamily: "inherit" }}
+            />
           )}
 
           <div style={{ marginTop: 22 }}>
-            <label style={{ fontSize: 12.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 8 }}>{lang === "HI" ? "लोकेशन" : "LOCATION"}</label>
-            <button onClick={() => setLocated(true)}
-              style={{ width: "100%", display: "flex", alignItems: "center", gap: 8, border: `1.5px solid ${T.line}`, borderRadius: 8, padding: "11px 14px", background: located ? `color-mix(in srgb, ${T.green} 14%, transparent)` : T.paper, fontSize: 13.5, color: located ? T.green : T.inkSoft, fontWeight: 500 }}>
+            <label style={{ fontSize: 12.5, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 8 }}>
+              {lang === "HI" ? "लोकेशन" : "LOCATION"}
+            </label>
+            <button
+              type="button"
+              onClick={getCurrentLocation}
+              disabled={locationLoading}
+              style={{
+                width: "100%", display: "flex", alignItems: "center", gap: 8, border: `1.5px solid ${T.line}`, borderRadius: 8, padding: "11px 14px", background: T.paper,
+                fontSize: 13.5, color: located ? T.green : T.inkSoft, fontWeight: 500, cursor: locationLoading ? "wait" : "pointer", textAlign: "left", opacity: locationLoading ? 0.7 : 1,
+              }}
+            >
               <MapPin size={15} />
-              {located ? (lang === "HI" ? "लोकेशन मिल गई — सिविल लाइंस, प्रयागराज" : "Location captured — Civil Lines, Prayagraj") : (lang === "HI" ? "मेरी वर्तमान लोकेशन इस्तेमाल करें" : "Use my current location")}
+              {locationLoading ? (lang === "HI" ? "लोकेशन प्राप्त हो रही है..." : "Getting your location...")
+                : located ? (lang === "HI" ? "लोकेशन मिल गई — फिर से प्राप्त करने के लिए क्लिक करें" : "Location captured — click to refresh")
+                : (lang === "HI" ? "मेरी वर्तमान लोकेशन इस्तेमाल करें" : "Use my current location")}
             </button>
-
-            {/* ============================================================
-                MAP SLOT — reserved space to plug in a real map.
-                id="jm-map-slot" — target this div to mount Google Maps,
-                Leaflet, Mapbox GL, etc. Example (Google Maps JS API):
-                  new google.maps.Map(document.getElementById('jm-map-slot'), {
-                    center: { lat: 25.4358, lng: 81.8463 }, zoom: 15
-                  });
-                Example (Leaflet):
-                  L.map('jm-map-slot').setView([25.4358, 81.8463], 15);
-                  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
-                Or simply drop an <iframe src="...google maps embed url..."
-                style={{width:"100%",height:"100%",border:0}} /> inside this div.
-               ============================================================ */}
-            {located && (
-              <div
-                id="jm-map-slot"
-                className="fade-in"
-                style={{
-                  marginTop: 12, width: "100%", height: 220, borderRadius: 10,
-                  border: `1.5px dashed ${T.line}`, background: T.paper,
-                  backgroundImage: `linear-gradient(${T.line} 1px, transparent 1px), linear-gradient(90deg, ${T.line} 1px, transparent 1px)`,
-                  backgroundSize: "28px 28px",
-                  display: "flex", alignItems: "center", justifyContent: "center",
-                  position: "relative", overflow: "hidden",
-                }}
-              >
-                <div style={{ textAlign: "center", color: T.inkSoft }}>
-                  <div className="stamp" style={{ width: 44, height: 44, color: T.navy, margin: "0 auto 10px" }}>
-                    <MapPin size={18} style={{ position: "absolute", top: 12, left: 12 }} />
-                  </div>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: T.ink }}>
-                    {lang === "HI" ? "मैप यहाँ दिखेगा" : "Map will render here"}
-                  </div>
-                  <div className="mono" style={{ fontSize: 11.5, marginTop: 4 }}>25.4358° N, 81.8463° E</div>
-                  <div style={{ fontSize: 11, marginTop: 6, opacity: 0.75 }}>
-                    {lang === "HI" ? "id=\"jm-map-slot\" — यहाँ Google Maps / Leaflet जोड़ें" : "id=\"jm-map-slot\" — mount Google Maps / Leaflet here"}
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
 
-          {error && <p role="alert" style={{ color: T.brick, fontSize: 13, margin: "16px 0 0" }}>{error}</p>}
-          <button onClick={submitComplaint} disabled={submitting} className="btn-primary" style={{ width: "100%", marginTop: 24, borderRadius: 8, padding: "14px", fontWeight: 600, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: submitting ? .7 : 1 }}>
-            <Sparkles size={16} /> {submitting ? "Processing…" : (lang === "HI" ? "AI विश्लेषण के लिए सबमिट करें" : "Submit for AI analysis")}
+          {located && location && (
+            <div
+              className="fade-in"
+              style={{
+                marginTop: 12,
+                width: "100%",
+                height: 280,
+                borderRadius: 10,
+                overflow: "hidden",
+                border: `1px solid ${T.line}`,
+                position: "relative",
+                zIndex: 1,
+              }}
+            >
+              <MapContainer
+                center={[location.latitude, location.longitude]}
+                zoom={16}
+                scrollWheelZoom={true}
+                dragging={true}
+                touchZoom={true}
+                doubleClickZoom={true}
+                zoomControl={true}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  cursor: "grab",
+                }}
+              >
+                <RecenterMap lat={location.latitude} lng={location.longitude} />
+                <TileLayer
+                  attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                  url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                />
+
+                <Marker
+                  position={[location.latitude, location.longitude]}
+                  draggable={true}
+                  eventHandlers={{
+                    dragstart: () => {
+                      console.log("Marker drag started");
+                    },
+                    dragend: (event) => {
+                      const marker = event.target;
+                      const newPosition = marker.getLatLng();
+
+                      console.log(
+                        "NEW LOCATION:",
+                        newPosition.lat,
+                        newPosition.lng
+                      );
+
+                      setLocation({
+                        latitude: newPosition.lat,
+                        longitude: newPosition.lng,
+                      });
+
+                      setLocated(true);
+                    },
+                  }}
+                >
+                  <Popup>
+                    {lang === "HI"
+                      ? "पिन को खींचकर सही लोकेशन चुनें"
+                      : "Drag the pin to adjust your location"}
+                  </Popup>
+                </Marker>
+              </MapContainer>
+            </div>
+          )}
+
+          {error && (
+            <p role="alert" style={{ color: T.brick, fontSize: 13, marginTop: 14 }}>
+              {error}
+            </p>
+          )}
+
+          <button
+            type="button"
+            onClick={submitComplaint}
+            disabled={submitting || (mode === "photo" && !imageAnalysis) || (mode === "text" && !text.trim())}
+            className="btn-primary"
+            style={{
+              width: "100%",
+              marginTop: 24,
+              borderRadius: 8,
+              padding: "14px",
+              fontWeight: 600,
+              fontSize: 15,
+              opacity: submitting || (mode === "photo" && !imageAnalysis) || (mode === "text" && !text.trim()) ? 0.6 : 1,
+            }}
+          >
+            {submitting
+              ? lang === "HI" ? "शिकायत दर्ज हो रही है..." : "Submitting complaint..."
+              : lang === "HI" ? "शिकायत जमा करें" : "Submit complaint"}
           </button>
         </div>
       </div>
@@ -707,15 +1251,47 @@ function Field({ label, value }) {
 /* ---------------------------------------------------------------------
    4. COMPLAINT TRACKING
 --------------------------------------------------------------------- */
-function Track({ setPage, lang, setLang, theme, toggleTheme }) {
-  const [searched, setSearched] = useState(true);
-  const timeline = [
-    { t: "Complaint submitted", d: "07 Aug, 10:42 AM", done: true },
-    { t: "AI analysis complete", d: "07 Aug, 10:42 AM — routed to Public Works", done: true },
-    { t: "Assigned to field officer", d: "07 Aug, 3:15 PM — R. Sharma, Zone 4", done: true },
-    { t: "Work in progress", d: "09 Aug, 9:00 AM — repair crew dispatched", done: true, current: true },
-    { t: "Resolved", d: "Pending", done: false },
-  ];
+function Track({ setPage, lang, setLang, theme, toggleTheme, lastId }) {
+  const [query, setQuery] = useState(lastId || "");
+  const [record, setRecord] = useState(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const lookup = async (id = query) => {
+    const complaintId = String(id || "").trim().toUpperCase();
+    if (!complaintId) {
+      setError(lang === "HI" ? "कृपया शिकायत ID डालें।" : "Please enter a complaint ID.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+    setRecord(null);
+
+    try {
+      const response = await fetch(`${API_URL}/api/complaints/${encodeURIComponent(complaintId)}`);
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(apiError(data, "Complaint not found."));
+      }
+      setRecord(data);
+    } catch (err) {
+      setError(err.message || "Could not find that complaint.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const created = record?.created_at ? new Date(record.created_at).toLocaleString() : "";
+  const timeline = record
+    ? [
+        { t: lang === "HI" ? "शिकायत दर्ज" : "Complaint submitted", d: created, done: true },
+        { t: lang === "HI" ? "AI विश्लेषण पूरा" : "AI analysis complete", d: `${record.authority} · ${record.priority}`, done: true, current: true },
+        { t: lang === "HI" ? "अधिकारी को सौंपा गया" : "Assigned to field officer", d: lang === "HI" ? "लंबित" : "Pending", done: false },
+        { t: lang === "HI" ? "सुलझाई गई" : "Resolved", d: lang === "HI" ? "लंबित" : "Pending", done: false },
+      ]
+    : [];
+
   return (
     <div className="fade-in" style={{ background: T.paper, minHeight: "100%" }}>
       <CitizenNav setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />
@@ -723,23 +1299,33 @@ function Track({ setPage, lang, setLang, theme, toggleTheme }) {
         <h1 className="disp" style={{ fontSize: 28, fontWeight: 700, marginBottom: 6 }}>{lang === "HI" ? "अपनी शिकायत ट्रैक करें" : "Track your complaint"}</h1>
         <p style={{ color: T.inkSoft, marginBottom: 24, fontSize: 14.5 }}>{lang === "HI" ? "दर्ज करते समय मिली शिकायत ID डालें।" : "Enter the complaint ID you received after filing."}</p>
 
-        <div style={{ display: "flex", gap: 10, marginBottom: 32 }}>
+        <div style={{ display: "flex", gap: 10, marginBottom: 16 }}>
           <div style={{ flex: 1, position: "relative" }}>
             <Search size={16} color={T.inkSoft} style={{ position: "absolute", left: 14, top: 13 }} />
-            <input defaultValue="JM-2K26-0847" className="mono"
-              style={{ width: "100%", border: `1.5px solid ${T.line}`, borderRadius: 8, padding: "12px 14px 12px 38px", fontSize: 14, background: T.card }} />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && lookup()}
+              placeholder="JM-20260821-ABC123"
+              className="mono"
+              style={{ width: "100%", border: `1.5px solid ${T.line}`, borderRadius: 8, padding: "12px 14px 12px 38px", fontSize: 14, background: T.card, color: T.ink }}
+            />
           </div>
-          <button onClick={() => setSearched(true)} className="btn-primary" style={{ borderRadius: 8, padding: "0 22px", fontWeight: 600, fontSize: 14 }}>{lang === "HI" ? "ट्रैक करें" : "Track"}</button>
+          <button onClick={() => lookup()} disabled={loading} className="btn-primary" style={{ borderRadius: 8, padding: "0 22px", fontWeight: 600, fontSize: 14 }}>
+            {loading ? (lang === "HI" ? "खोज रहे हैं..." : "Searching...") : (lang === "HI" ? "ट्रैक करें" : "Track")}
+          </button>
         </div>
 
-        {searched && (
+        {error && <p role="alert" style={{ color: T.brick, fontSize: 13, marginBottom: 16 }}>{error}</p>}
+
+        {record && (
           <div className="fade-in">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: T.card, border: `1px solid ${T.line}`, borderRadius: 10, padding: "16px 20px", marginBottom: 28 }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 15 }}>Large pothole near Civil Lines crossing</div>
-                <div style={{ fontSize: 12.5, color: T.inkSoft, marginTop: 3 }}>Public Works · Filed 07 Aug</div>
+                <div style={{ fontWeight: 600, fontSize: 15 }}>{record.issue || record.original_text}</div>
+                <div style={{ fontSize: 12.5, color: T.inkSoft, marginTop: 3 }}>{record.authority} · {record.id}</div>
               </div>
-              <Badge color={T.amberDeep}>In Progress</Badge>
+              <Badge color={T.amberDeep}>{record.status}</Badge>
             </div>
 
             <div>
@@ -877,115 +1463,406 @@ function StarIcon({ filled }) {
 /* ---------------------------------------------------------------------
    6. CITIZEN LOGIN
 --------------------------------------------------------------------- */
-function CitizenLogin({ setPage, lang, setLang, theme, toggleTheme }) {
+function CitizenLogin({
+  setPage,
+  setCitizen,
+  lang,
+  setLang,
+  theme,
+  toggleTheme
+}) {
   const [step, setStep] = useState("phone");
   const [phone, setPhone] = useState("");
   const [otp, setOtp] = useState(["", "", "", "", "", ""]);
+  const [devOtp, setDevOtp] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   function handleOtpChange(i, val) {
     if (!/^[0-9]?$/.test(val)) return;
+
     const next = [...otp];
     next[i] = val;
     setOtp(next);
+
     if (val && i < 5) {
       const el = document.getElementById(`jm-otp-${i + 1}`);
       if (el) el.focus();
     }
   }
 
-  const copy = lang === "HI"
-    ? {
-        title: "नागरिक लॉगिन",
-        sub: "अपनी शिकायतें और उनकी स्थिति देखने के लिए साइन इन करें।",
-        phoneLabel: "मोबाइल नंबर",
-        sendOtp: "OTP भेजें",
-        otpSentTo: "इस नंबर पर 6-अंकों का OTP भेजा गया",
-        verify: "सत्यापित करें और जारी रखें",
-        resend: "OTP दोबारा भेजें",
-        change: "नंबर बदलें",
-        officerNote: "आप सरकारी अधिकारी हैं?",
-        officerLink: "अधिकारी लॉगिन यहाँ",
+  const copy =
+    lang === "HI"
+      ? {
+          title: "नागरिक लॉगिन",
+          sub: "अपनी शिकायतें और उनकी स्थिति देखने के लिए साइन इन करें।",
+          phoneLabel: "मोबाइल नंबर",
+          sendOtp: "OTP भेजें",
+          otpSentTo: "इस नंबर पर 6-अंकों का OTP भेजा गया",
+          verify: "सत्यापित करें और जारी रखें",
+          resend: "OTP दोबारा भेजें",
+          change: "नंबर बदलें",
+          officerNote: "आप सरकारी अधिकारी हैं?",
+          officerLink: "अधिकारी लॉगिन यहाँ",
+        }
+      : {
+          title: "Citizen login",
+          sub: "Sign in to view your complaints and their status.",
+          phoneLabel: "MOBILE NUMBER",
+          sendOtp: "Send OTP",
+          otpSentTo: "6-digit OTP sent to",
+          verify: "Verify & continue",
+          resend: "Resend OTP",
+          change: "Change number",
+          officerNote: "Are you a government officer?",
+          officerLink: "Officer login here",
+        };
+
+  const sendOtp = async () => {
+    if (phone.length !== 10) {
+      setError("Please enter a valid 10-digit mobile number.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch(`${API_URL}/api/auth/send-otp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          phone: phone,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(apiError(data, "Could not send OTP."));
       }
-    : {
-        title: "Citizen login",
-        sub: "Sign in to view your complaints and their status.",
-        phoneLabel: "MOBILE NUMBER",
-        sendOtp: "Send OTP",
-        otpSentTo: "6-digit OTP sent to",
-        verify: "Verify & continue",
-        resend: "Resend OTP",
-        change: "Change number",
-        officerNote: "Are you a government officer?",
-        officerLink: "Officer login here",
+
+      setDevOtp(data.dev_otp || "");
+      setStep("otp");
+    } catch (err) {
+      console.error("Send OTP error:", err);
+      setError(err.message || "Could not send OTP.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyOtp = async () => {
+    const enteredOtp = otp.join("");
+
+    if (enteredOtp.length !== 6) {
+      setError("Please enter all 6 digits of the OTP.");
+      return;
+    }
+
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch(`${API_URL}/api/auth/verify-otp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          phone: phone,
+          otp: enteredOtp,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(apiError(data, "Invalid OTP."));
+      }
+
+      const citizenData = {
+        phone: phone,
+        authenticated: true,
       };
 
+      localStorage.setItem(
+        "janmitra_citizen",
+        JSON.stringify(citizenData)
+      );
+
+      setCitizen(citizenData);
+      setPage("landing");
+    } catch (err) {
+      console.error("OTP verification failed:", err);
+      setError(err.message || "OTP verification failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
-    <div className="fade-in" style={{ background: T.paper, minHeight: "100%" }}>
-      <CitizenNav setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />
-      <div style={{ maxWidth: 420, margin: "0 auto", padding: "64px 24px 80px" }}>
-        <div className="ticket" style={{ padding: "32px 30px", borderRadius: 4 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
-            <div className="stamp" style={{ width: 40, height: 40, color: T.navy, flexShrink: 0 }}>
-              <UserRound size={17} style={{ position: "absolute", top: 10, left: 10 }} />
+    <div
+      className="fade-in"
+      style={{
+        background: T.paper,
+        minHeight: "100%",
+      }}
+    >
+      <CitizenNav
+        setPage={setPage}
+        lang={lang}
+        setLang={setLang}
+        theme={theme}
+        toggleTheme={toggleTheme}
+      />
+
+      <div
+        style={{
+          maxWidth: 420,
+          margin: "0 auto",
+          padding: "64px 24px 80px",
+        }}
+      >
+        <div
+          className="ticket"
+          style={{
+            padding: "32px 30px",
+            borderRadius: 4,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              marginBottom: 4,
+            }}
+          >
+            <div
+              className="stamp"
+              style={{
+                width: 40,
+                height: 40,
+                color: T.navy,
+                flexShrink: 0,
+              }}
+            >
+              <UserRound
+                size={17}
+                style={{
+                  position: "absolute",
+                  top: 10,
+                  left: 10,
+                }}
+              />
             </div>
+
             <div>
-              <h1 className="disp" style={{ fontSize: 20, fontWeight: 700 }}>{copy.title}</h1>
+              <h1
+                className="disp"
+                style={{
+                  fontSize: 20,
+                  fontWeight: 700,
+                }}
+              >
+                {copy.title}
+              </h1>
             </div>
           </div>
-          <p style={{ fontSize: 13, color: T.inkSoft, margin: "10px 0 24px" }}>{copy.sub}</p>
+
+          <p
+            style={{
+              fontSize: 13,
+              color: T.inkSoft,
+              margin: "10px 0 24px",
+            }}
+          >
+            {copy.sub}
+          </p>
 
           {step === "phone" && (
             <>
-              <label style={{ fontSize: 12, fontWeight: 600, color: T.inkSoft, display: "block", marginBottom: 8, letterSpacing: ".04em" }}>{copy.phoneLabel}</label>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, border: `1.5px solid ${T.line}`, borderRadius: 8, padding: "11px 13px", marginBottom: 20, background: T.paper }}>
+              <label
+                style={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: T.inkSoft,
+                  display: "block",
+                  marginBottom: 8,
+                  letterSpacing: ".04em",
+                }}
+              >
+                {copy.phoneLabel}
+              </label>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  border: `1.5px solid ${T.line}`,
+                  borderRadius: 8,
+                  padding: "11px 13px",
+                  marginBottom: 20,
+                  background: T.paper,
+                }}
+              >
                 <Smartphone size={15} color={T.inkSoft} />
-                <span className="mono" style={{ fontSize: 14, color: T.inkSoft }}>+91</span>
+
+                <span className="mono" style={{ fontSize: 14, color: T.inkSoft }}>
+                  +91
+                </span>
+
                 <input
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                  onChange={(e) =>
+                    setPhone(e.target.value.replace(/\D/g, "").slice(0, 10))
+                  }
                   placeholder="98765 43210"
                   className="mono"
-                  style={{ border: "none", background: "transparent", fontSize: 14, flex: 1, outline: "none", color: T.ink }}
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    fontSize: 14,
+                    flex: 1,
+                    outline: "none",
+                    color: T.ink,
+                  }}
                 />
               </div>
+
+              {error && (
+                <p style={{ color: T.brick, fontSize: 13, margin: "0 0 14px" }}>
+                  {error}
+                </p>
+              )}
+
               <button
-                onClick={() => phone.length === 10 && setStep("otp")}
+                onClick={sendOtp}
+                disabled={loading || phone.length !== 10}
                 className="btn-primary"
-                style={{ width: "100%", borderRadius: 8, padding: "13px", fontWeight: 600, fontSize: 14.5, opacity: phone.length === 10 ? 1 : 0.5 }}
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  borderRadius: 8,
+                  padding: "13px",
+                  fontWeight: 600,
+                  fontSize: 14.5,
+                  opacity: phone.length === 10 && !loading ? 1 : 0.5,
+                }}
               >
-                {copy.sendOtp}
+                {loading ? "Sending..." : copy.sendOtp}
               </button>
             </>
           )}
 
           {step === "otp" && (
             <>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: T.inkSoft, marginBottom: 16 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12.5,
+                  color: T.inkSoft,
+                  marginBottom: 16,
+                }}
+              >
                 <KeyRound size={13} />
-                {copy.otpSentTo} <span className="mono" style={{ color: T.ink, fontWeight: 600 }}>+91 {phone.slice(0, 5)} {phone.slice(5)}</span>
+                {copy.otpSentTo}
+                <span className="mono" style={{ color: T.ink, fontWeight: 600 }}>
+                  +91 {phone.slice(0, 5)} {phone.slice(5)}
+                </span>
               </div>
+
+              {devOtp && (
+                <p style={{ fontSize: 12.5, color: T.amberDeep, margin: "0 0 14px" }}>
+                  Development OTP: <span className="mono" style={{ fontWeight: 700 }}>{devOtp}</span>
+                </p>
+              )}
+
               <div style={{ display: "flex", gap: 8, marginBottom: 20 }}>
                 {otp.map((d, i) => (
                   <input
                     key={i}
                     id={`jm-otp-${i}`}
                     value={d}
-                    onChange={(e) => handleOtpChange(i, e.target.value)}
+                    onChange={(e) =>
+                      handleOtpChange(i, e.target.value)
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Backspace" && !otp[i] && i > 0) {
+                        document
+                          .getElementById(`jm-otp-${i - 1}`)
+                          ?.focus();
+                      }
+                    }}
                     maxLength={1}
+                    inputMode="numeric"
                     className="mono"
                     style={{
-                      width: "100%", textAlign: "center", fontSize: 18, fontWeight: 600,
-                      border: `1.5px solid ${T.line}`, borderRadius: 8, padding: "10px 0", background: T.paper, color: T.ink,
+                      width: "100%",
+                      textAlign: "center",
+                      fontSize: 18,
+                      fontWeight: 600,
+                      border: `1.5px solid ${T.line}`,
+                      borderRadius: 8,
+                      padding: "10px 0",
+                      background: T.paper,
+                      color: T.ink,
+                      outline: "none",
                     }}
                   />
                 ))}
               </div>
-              <button onClick={() => setPage("landing")} className="btn-primary" style={{ width: "100%", borderRadius: 8, padding: "13px", fontWeight: 600, fontSize: 14.5, marginBottom: 12 }}>
-                {copy.verify}
+
+              {error && (
+                <p style={{ color: T.brick, fontSize: 13, margin: "0 0 14px" }}>
+                  {error}
+                </p>
+              )}
+
+              <button
+                onClick={verifyOtp}
+                disabled={loading}
+                className="btn-primary"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  borderRadius: 8,
+                  padding: "13px",
+                  fontWeight: 600,
+                  fontSize: 14.5,
+                  marginBottom: 12,
+                  display: "block",
+                  opacity: loading ? 0.7 : 1,
+                }}
+              >
+                {loading ? "Verifying..." : copy.verify}
               </button>
+
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
-                <button onClick={() => setStep("phone")} style={{ background: "none", border: "none", color: T.inkSoft }}>{copy.change}</button>
-                <button onClick={() => {}} style={{ background: "none", border: "none", color: T.navy, fontWeight: 600 }}>{copy.resend}</button>
+                <button
+                  onClick={() => {
+                    setStep("phone");
+                    setOtp(["", "", "", "", "", ""]);
+                    setError("");
+                  }}
+                  style={{ background: "none", border: "none", color: T.inkSoft }}
+                >
+                  {copy.change}
+                </button>
+
+                <button
+                  onClick={sendOtp}
+                  disabled={loading}
+                  style={{ background: "none", border: "none", color: T.navy, fontWeight: 600 }}
+                >
+                  {copy.resend}
+                </button>
               </div>
             </>
           )}
@@ -993,7 +1870,10 @@ function CitizenLogin({ setPage, lang, setLang, theme, toggleTheme }) {
 
         <div style={{ textAlign: "center", marginTop: 20, fontSize: 12.5, color: T.inkSoft }}>
           {copy.officerNote}{" "}
-          <button onClick={() => setPage("login")} style={{ background: "none", border: "none", color: T.navy, fontWeight: 600 }}>
+          <button
+            onClick={() => setPage("login")}
+            style={{ background: "none", border: "none", color: T.navy, fontWeight: 600 }}
+          >
             {copy.officerLink}
           </button>
         </div>
@@ -1351,45 +2231,43 @@ function Analytics({ page, setPage, theme, toggleTheme }) {
 }
 
 /* ---------------------------------------------------------------------
-   APP ROOT
+   MAIN ENTRYPOINT COMPONENT
 --------------------------------------------------------------------- */
 export default function App() {
   const [page, setPage] = useState("landing");
   const [lang, setLang] = useState("EN");
   const [theme, setTheme] = useState("light");
-  const [complaint, setComplaint] = useState(null);
-  const toggleTheme = () => setTheme((t) => (t === "light" ? "dark" : "light"));
+  const [lastComplaint, setLastComplaint] = useState(null);
+  const [citizen, setCitizen] = useState(null);
 
-  const Body = useMemo(() => {
-    switch (page) {
-      case "landing": return <Landing setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />;
-      case "report": return <Report setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} onSubmitted={setComplaint} />;
-      case "result": return <Result setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} complaint={complaint} />;
-      case "track": return <Track setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />;
-      case "feedback": return <Feedback setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />;
-      case "citizenLogin": return <CitizenLogin setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />;
-      case "login": return <Login setPage={setPage} theme={theme} toggleTheme={toggleTheme} />;
-      case "dashboard": return <Dashboard page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />;
-      case "details": return <Details page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />;
-      case "analytics": return <Analytics page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />;
-      default: return null;
-    }
-  }, [page, lang, theme, complaint]);
+  const toggleTheme = () => setTheme((prev) => (prev === "light" ? "dark" : "light"));
+
+  const themeVariables = THEME_VARS[theme];
 
   return (
-    <div
-      className="janmitra"
-      style={{
-        minHeight: "100vh",
-        background: T.paper,
-        color: T.ink,
-        transition: "background .25s ease, color .25s ease",
-        ...THEME_VARS[theme],
-      }}
-    >
+    <div className="janmitra" style={{ ...themeVariables, minHeight: "100vh", background: T.paper }}>
       <style>{FONTS}</style>
       <ProtoSwitcher page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />
-      {Body}
+
+      {page === "landing" && <Landing setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />}
+      {page === "report" && (
+        <Report
+          setPage={setPage}
+          lang={lang}
+          setLang={setLang}
+          theme={theme}
+          toggleTheme={toggleTheme}
+          onSubmitted={(data) => setLastComplaint(data)}
+        />
+      )}
+      {page === "result" && <Result setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} complaint={lastComplaint} />}
+      {page === "track" && <Track setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} lastId={lastComplaint?.id} />}
+      {page === "feedback" && <Feedback setPage={setPage} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />}
+      {page === "citizenLogin" && <CitizenLogin setPage={setPage} setCitizen={setCitizen} lang={lang} setLang={setLang} theme={theme} toggleTheme={toggleTheme} />}
+      {page === "login" && <Login setPage={setPage} theme={theme} toggleTheme={toggleTheme} />}
+      {page === "dashboard" && <Dashboard page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />}
+      {page === "details" && <Details page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />}
+      {page === "analytics" && <Analytics page={page} setPage={setPage} theme={theme} toggleTheme={toggleTheme} />}
     </div>
   );
 }

@@ -7,5 +7,5 @@ scikit-learn>=1.4
 pandas>=2.0
 google-genai>=1.0
 python-dotenv>=1.0
-# Optional speech transcription: install separately if you need it.
+# Optional local speech fallback if GEMINI_API_KEY is not set.
 # faster-whisper>=1.1

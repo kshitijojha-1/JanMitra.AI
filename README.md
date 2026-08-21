@@ -1,16 +1,43 @@
 # JanMitra
 
-JanMitra is a bilingual civic-complaint portal. The React frontend collects a report; the FastAPI backend classifies it, assigns an authority and returns a tracking ID. Supplied ML artifacts are included in `backend/models` and are used when compatible with the installed scikit-learn version; keyword classification is the safe fallback.
+Bilingual civic-complaint portal. Citizens file a report by photo, voice, or text. The FastAPI backend classifies it, assigns a department, and returns a tracking ID.
 
-## Repository layout
+## Folder layout
 
-- `frontend/` — Vite + React application
-- `backend/` — FastAPI API and ML model artifacts
-- `docker-compose.yml` — local container launch
+```
+JanMitra/
+  frontend/                 Vite + React citizen/officer UI
+    src/App.jsx             App screens
+    src/main.jsx            Entry
+    .env.example            VITE_API_URL
+  backend/
+    app/main.py             API: complaints, image, voice, health
+    app/auth.py             Mobile OTP login
+    app/services/           Classifier, Gemini image/voice
+    models/                 Optional scikit-learn artifacts
+    .env.example            CORS, Gemini, JANMITRA_DEV
+  docker-compose.yml
+```
 
 ## Run locally
 
-Install Node.js 20+ and Python 3.11+, then in two terminals:
+Install Node.js 20+ and Python 3.11+.
+
+### 1. Backend
+
+```powershell
+cd backend
+Copy-Item .env.example .env
+# Put your Gemini key in .env as GEMINI_API_KEY=...
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+Health check: `http://localhost:8000/api/health`
+
+### 2. Frontend
 
 ```powershell
 cd frontend
@@ -19,27 +46,21 @@ npm install
 npm run dev
 ```
 
-```powershell
-cd backend
-Copy-Item .env.example .env
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
+Open `http://localhost:5173`.
 
-Open `http://localhost:5173`. Use the **Write it out** tab and enter a description to submit a live complaint.
+Citizen login uses a 10-digit mobile number. With `JANMITRA_DEV=1` the OTP is shown on the login screen. Then use **Report an issue** (photo / voice / text). Location uses the browser GPS, not a fake city.
+
+Image and voice AI need `GEMINI_API_KEY`. Without it, typed complaints still classify with the local model/keyword fallback.
 
 ## Docker
 
-Copy `backend/.env.example` to `backend/.env`, then run:
-
 ```powershell
+Copy-Item backend\.env.example backend\.env
 docker compose up --build
 ```
 
-Frontend: `http://localhost:5173` · API health: `http://localhost:8000/api/health`
+Frontend: `http://localhost:5173` · API: `http://localhost:8000/api/health`
 
 ## Deploy
 
-Deploy `frontend` to Vercel or Netlify and set `VITE_API_URL` to the public backend URL. Deploy `backend` to Render, Railway, Fly.io, or a Docker service. Set `ALLOWED_ORIGINS` to the exact frontend URL (comma-separated if needed), then redeploy the backend. Never commit `.env` or API keys.
+Deploy `frontend` to Vercel or Netlify and set `VITE_API_URL` to the public backend URL. Deploy `backend` to Render, Railway, Fly.io, or Docker. Set `ALLOWED_ORIGINS` to the exact frontend origin and `JANMITRA_DEV=0`. Never commit `.env` or API keys.
