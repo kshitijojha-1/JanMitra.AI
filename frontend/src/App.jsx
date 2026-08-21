@@ -28,7 +28,7 @@ L.Icon.Default.mergeOptions({
     "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
 });
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_URL = import.meta.env.VITE_API_URL || "https://janmitra-ai-u95u.onrender.com";
 
 function apiError(data, fallback) {
   const detail = data?.detail;
